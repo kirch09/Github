@@ -1,0 +1,162 @@
+/**
+
+- KALSHI BOT — Backend Proxy Server
+- ─────────────────────────────────
+- Forwards requests to Kalshi API with your key server-side.
+- This bypasses browser CORS restrictions entirely.
+- 
+- SETUP:
+- 1. npm install express cors node-fetch dotenv
+- 1. Create a .env file in the same folder:
+- ```
+     KALSHI_API_KEY=your_key_here
+  ```
+- ```
+     KALSHI_ENV=demo        # "demo" or "prod"
+  ```
+- ```
+     PORT=3001
+  ```
+- 1. node kalshi-proxy-server.js
+- 
+- The bot UI connects to http://localhost:3001
+  */
+
+require(“dotenv”).config();
+const express = require(“express”);
+const cors = require(“cors”);
+
+const app = express();
+app.use(cors({ origin: “*” }));
+app.use(express.json());
+
+const PORT      = process.env.PORT || 3001;
+const API_KEY   = process.env.KALSHI_API_KEY || “”;
+const ENV       = process.env.KALSHI_ENV || “demo”;
+const BASE_URL  = ENV === “prod”
+? “https://trading-api.kalshi.com/trade-api/v2”
+: “https://demo-api.kalshi.co/trade-api/v2”;
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+async function kalshi(path, method = “GET”, body = null) {
+const { default: fetch } = await import(“node-fetch”);
+const opts = {
+method,
+headers: {
+Authorization: `Token ${API_KEY}`,
+“Content-Type”: “application/json”,
+Accept: “application/json”,
+},
+};
+if (body) opts.body = JSON.stringify(body);
+const r = await fetch(`${BASE_URL}${path}`, opts);
+const data = await r.json();
+return { status: r.status, data };
+}
+
+// ── Health ────────────────────────────────────────────────────────────────────
+app.get(”/health”, (req, res) => {
+res.json({ status: “ok”, env: ENV, key_loaded: API_KEY.length > 0 });
+});
+
+// ── Balance ───────────────────────────────────────────────────────────────────
+app.get(”/balance”, async (req, res) => {
+try {
+const { status, data } = await kalshi(”/portfolio/balance”);
+const cents = data.balance ?? data.available_balance ?? 0;
+res.status(status).json({ balance: cents / 100, env: ENV });
+} catch (e) {
+res.status(502).json({ error: e.message });
+}
+});
+
+// ── Markets ───────────────────────────────────────────────────────────────────
+app.get(”/markets”, async (req, res) => {
+const limit = req.query.limit || 50;
+try {
+const { status, data } = await kalshi(`/markets?limit=${limit}&status=open`);
+res.status(status).json(data);
+} catch (e) {
+res.status(502).json({ error: e.message });
+}
+});
+
+// ── Positions ─────────────────────────────────────────────────────────────────
+app.get(”/positions”, async (req, res) => {
+try {
+const { status, data } = await kalshi(”/portfolio/positions”);
+res.status(status).json(data);
+} catch (e) {
+res.status(502).json({ error: e.message });
+}
+});
+
+// ── Place order ───────────────────────────────────────────────────────────────
+app.post(”/order”, async (req, res) => {
+const { ticker, side, count, type = “limit”, yes_price } = req.body;
+if (!ticker || !side || !count)
+return res.status(400).json({ error: “Required: ticker, side, count” });
+try {
+const { status, data } = await kalshi(”/portfolio/orders”, “POST”, {
+ticker, side, count, type, yes_price,
+});
+res.status(status).json(data);
+} catch (e) {
+res.status(502).json({ error: e.message });
+}
+});
+
+// ── Generic proxy for any other Kalshi endpoint ───────────────────────────────
+app.all(”/api/*”, async (req, res) => {
+const path = req.path.replace(/^/api/, “”);
+const qs   = new URLSearchParams(req.query).toString();
+try {
+const { status, data } = await kalshi(
+`${path}${qs ? "?" + qs : ""}`,
+req.method,
+[“POST”,“PUT”,“PATCH”].includes(req.method) ? req.body : null
+);
+res.status(status).json(data);
+} catch (e) {
+res.status(502).json({ error: e.message });
+}
+});
+// ── Start ─────────────────────────────────────────────────────────────────────
+app.listen(PORT, () => {
+console.log(`\n✅  Kalshi proxy →  http://localhost:${PORT}`);
+console.log(`    Env   : ${ENV.toUpperCase()}`);
+console.log(`    Key   : ${API_KEY ? API_KEY.slice(0,8)+"…  (loaded)" : "NOT SET — add KALSHI_API_KEY to .env"}`);
+console.log(`\n    Routes:`);
+[“GET /health”,“GET /balance”,“GET /markets”,“GET /positions”,“POST /order”,“ALL /api/*”]
+.forEach(r => console.log(`      ${r}`));
+console.log(`\n    Point the bot UI to:  http://localhost:${PORT}\n`);
+});
+{
+  "name": "kalshi-proxy",
+  "version": "1.0.0",
+  "description": "Kalshi API proxy server for Kalshi Bot",
+  "main": "kalshi-proxy-server.js",
+  "scripts": {
+    "start": "node kalshi-proxy-server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.0.0",
+    "express": "^4.18.2",
+    "node-fetch": "^3.3.2"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
+{
+  "$schema": "https://railway.app/railway.schema.json",
+  "build": {
+    "builder": "NIXPACKS"
+  },
+  "deploy": {
+    "startCommand": "node kalshi-proxy-server.js",
+    "restartPolicyType": "ON_FAILURE",
+    "restartPolicyMaxRetries": 3
+  }
+}
